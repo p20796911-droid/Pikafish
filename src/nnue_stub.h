@@ -49,7 +49,7 @@ class Network {
         auto        tryLoad = [&](const std::filesystem::path& p) {
             return !p.empty() && std::filesystem::is_regular_file(p) && XH::load(p.string(), err);
         };
-        // Default/empty EvalFile -> teacher8 embedded in the binary, so a
+        // Default/empty EvalFile -> soup network embedded in the binary, so a
         // GUI that never sets EvalFile still gets a loaded network.
         const bool wantEmbedded = file.empty() || file.filename() == "embedded.nnue";
         bool       ok           = false;
@@ -58,7 +58,7 @@ class Network {
             ok = XH::loadEmbedded(err);
             if (ok)
                 std::snprintf(sourceDesc, sizeof(sourceDesc), "%s",
-                              "embedded teacher8 (built into exe, no EvalFile needed)");
+                              "embedded soup (teacher8+armL average, zstd-compressed in exe, no EvalFile needed)");
         }
         else {
             ok = tryLoad(file) || tryLoad(binaryDirectory / file);
@@ -70,7 +70,7 @@ class Network {
                 // to the embedded network instead of silently playing weak.
                 warn = "WARNING EvalFile '" + file.string() + "' failed to load ("
                      + (err.empty() ? std::string("file not found") : err)
-                     + "); using embedded teacher8 instead";
+                     + "); using embedded soup instead";
                 ok = XH::loadEmbedded(err);
                 if (ok)
                     std::snprintf(sourceDesc, sizeof(sourceDesc), "%s", warn.c_str());

@@ -1,6 +1,6 @@
 # 权重协议 Weights License
 
-本仓库的 NNUE 权重（`weights/teacher8.nnue` 及内嵌于可执行文件的同一权重，
+本仓库的 NNUE 权重（`weights/` 下的 .nnue 权重及内嵌于可执行文件的同一权重（含 zstd 压缩形式），
 以及后续版本权重）版权归作者 Huorongrong 所有。
 
 未经作者 Huorongrong 书面授权，禁止一切商业行为，包括但不限于：

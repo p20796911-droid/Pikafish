@@ -48,7 +48,7 @@ struct Accumulator {
 // payload. On failure returns false, sets err, and leaves any previously
 // loaded network untouched.
 bool load(const std::string& path, std::string& err);
-// Load the teacher8 network embedded in the binary (no file needed).
+// Load the soup network (zstd-compressed) embedded in the binary (no file needed).
 bool loadEmbedded(std::string& err);
 bool decodeBuffer(std::vector<uint8_t>& d, std::string& err);
 

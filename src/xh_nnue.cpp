@@ -15,6 +15,7 @@
 // the loader does not depend on host endianness or alignment.
 
 #include "xh_nnue.h"
+#include "external/zstd.h"
 #include "xh_threat_schema.h"
 
 #include <algorithm>
@@ -130,8 +131,11 @@ int32_t readI32LE(const uint8_t* p) { return int32_t(readU32LE(p)); }
 }  // namespace
 
 namespace {
-// teacher8.nnue embedded in the binary (2026-12-19): GUI loads need no
-// EvalFile. Bytes are incbin'ed from embedded_teacher8.nnue at build time.
+// Soup NNUE (teacher8 + armL average) embedded in the binary (2026-12-19):
+// GUI loads need no EvalFile. The weight is stored zstd-compressed
+// (embedded_soup.nnue.zst, incbin'ed at build time) and decompressed in
+// memory at load; decompressed bytes are identical to
+// weights/soup_teacher8_armL.nnue.
 extern "C" const unsigned char xh_embedded_nnue_start[];
 extern "C" const unsigned char xh_embedded_nnue_end[];
 __asm__(
@@ -143,7 +147,7 @@ __asm__(
     ".globl xh_embedded_nnue_start\n"
     ".balign 64\n"
     "xh_embedded_nnue_start:\n"
-    ".incbin \"embedded_teacher8.nnue\"\n"
+    ".incbin \"embedded_soup.nnue.zst\"\n"
     ".globl xh_embedded_nnue_end\n"
     "xh_embedded_nnue_end:\n"
 #if !defined(_WIN32)
@@ -153,7 +157,21 @@ __asm__(
 }  // namespace
 
 bool loadEmbedded(std::string& err) {
-    std::vector<uint8_t> d(xh_embedded_nnue_start, xh_embedded_nnue_end);
+    const size_t compSize = size_t(xh_embedded_nnue_end - xh_embedded_nnue_start);
+    const unsigned long long rawSize =
+        ZSTD_getFrameContentSize(xh_embedded_nnue_start, compSize);
+    if (rawSize == ZSTD_CONTENTSIZE_ERROR || rawSize == ZSTD_CONTENTSIZE_UNKNOWN) {
+        err = "embedded network: bad zstd frame";
+        return false;
+    }
+    std::vector<uint8_t> d;
+    d.resize(size_t(rawSize));
+    const size_t got = ZSTD_decompress(d.data(), d.size(), xh_embedded_nnue_start, compSize);
+    if (ZSTD_isError(got) || got != d.size()) {
+        err = std::string("embedded network: zstd decompress failed: ")
+            + (ZSTD_isError(got) ? ZSTD_getErrorName(got) : "size mismatch");
+        return false;
+    }
     return decodeBuffer(d, err);
 }
 
