@@ -104,6 +104,10 @@ void TimeManagement::init(Search::LimitsType& limits,
     // Maximum move horizon
     int mtg = limits.movestogo ? std::min(limits.movestogo, 50) : 50;
 
+    const bool xxhClock = !limits.movestogo && bool(options["XXH Search"]);
+    if (xxhClock)
+        mtg = std::clamp(56 - ply / 5, 24, 56);
+
     // If less than one second, gradually reduce mtg.
     // In cyclic time controls we keep the actual movestogo as horizon.
     if (scaledTime < 1000 && limits.movestogo == 0)
@@ -130,6 +134,9 @@ void TimeManagement::init(Search::LimitsType& limits,
         optScale = std::min(0.017244 + std::pow(ply + 2.71111, 0.43433) * optConstant,
                             0.20577 * limits.time[us] / timeLeft)
                  * originalTimeAdjust;
+
+        if (xxhClock && scaledTime >= 1000)
+            optScale *= 0.92 + 0.20 * std::clamp(ply / 168.0, 0.0, 1.0);
 
         maxScale = std::min(7.002, maxConstant + ply / 13.184);
     }

@@ -39,6 +39,7 @@
     #include <cassert>
     #include <cstddef>
     #include <cstdint>
+    #include <type_traits>
     #include "misc.h"
 
     #if defined(_MSC_VER)
@@ -60,27 +61,23 @@
 // Enforce minimum GCC version
     #if defined(__GNUC__) && !defined(__clang__) \
       && (__GNUC__ < 9 || (__GNUC__ == 9 && __GNUC_MINOR__ < 3))
-        #error "Pikafish requires GCC 9.3 or later for correct compilation"
+        #error "JuyanFish requires GCC 9.3 or later for correct compilation"
     #endif
 
     // Enforce minimum Clang version
     #if defined(__clang__) && (__clang_major__ < 11)
-        #error "Pikafish requires Clang 11.0 or later for correct compilation"
+        #error "JuyanFish requires Clang 11.0 or later for correct compilation"
     #endif
 
     #define ASSERT_ALIGNED(ptr, alignment) assert(reinterpret_cast<uintptr_t>(ptr) % alignment == 0)
 
-    #if defined(_WIN64) && defined(_MSC_VER)  // No Makefile used
-        #include <intrin.h>                   // Microsoft header for _BitScanForward64()
-        #define IS_64BIT
-    #endif
-
     #if defined(_MSC_VER)
-        #include <nmmintrin.h>  // Microsoft header for _mm_popcnt_u64()
-    #endif
+        #if defined(_WIN64)      // No Makefile used
+            #include <intrin.h>  // Microsoft header for _BitScanForward64()
+            #define IS_64BIT
+        #endif
 
-    #if !defined(NO_PREFETCH) && defined(_MSC_VER)
-        #include <xmmintrin.h>  // Microsoft header for _mm_prefetch()
+        #include <nmmintrin.h>  // Microsoft header for _mm_popcnt_u64()
     #endif
 
     #if defined(USE_PEXT)
@@ -122,8 +119,10 @@ constexpr bool Is64Bit = false;
 using Key      = u64;
 using Bitboard = u128;
 
-constexpr int MAX_MOVES = 128;
+constexpr int MAX_MOVES = 256;
 constexpr int MAX_PLY   = 246;
+constexpr int MAX_HIST  = 512;                         // must be power of two
+static_assert(MAX_HIST >= MAX_PLY + 10 + 60 * 2 + 1);  // search depth + 60 move rule hist
 
 enum Color : u8 {
     WHITE,
@@ -179,26 +178,35 @@ constexpr Value CannonValue  = 773;
 constexpr Value PawnValue    = 144;
 constexpr Value KnightValue  = 720;
 constexpr Value BishopValue  = 187;
+constexpr Value StoneValue   = 504;
+constexpr Value GuardValue   = 170;
+constexpr Value BladeValue   = 562;
 
 // clang-format off
 enum PieceType : u8 {
-    NO_PIECE_TYPE, ROOK, ADVISOR, CANNON, PAWN, KNIGHT, BISHOP, KING, KNIGHT_TO, PAWN_TO,
+    NO_PIECE_TYPE, ROOK, ADVISOR, CANNON, PAWN, KNIGHT, BISHOP, KING,
+    STONE, GUARD, BLADE, KNIGHT_TO, PAWN_TO,
     ALL_PIECES = 0,
-    PIECE_TYPE_NB = 8
+    PIECE_TYPE_NB = 11
 };
 
 enum Piece : u8 {
     NO_PIECE,
     W_ROOK           , W_ADVISOR, W_CANNON, W_PAWN, W_KNIGHT, W_BISHOP, W_KING,
-    B_ROOK = ROOK + 8, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING,
-    PIECE_NB
+    W_STONE, W_GUARD, W_BLADE,
+    B_ROOK = ROOK + 16, B_ADVISOR, B_CANNON, B_PAWN, B_KNIGHT, B_BISHOP, B_KING,
+    B_STONE, B_GUARD, B_BLADE,
+    PIECE_NB = 32
 };
 // clang-format on
 
-constexpr Value PieceValue[PIECE_NB] = {VALUE_ZERO, RookValue,   AdvisorValue, CannonValue,
-                                        PawnValue,  KnightValue, BishopValue,  VALUE_ZERO,
-                                        VALUE_ZERO, RookValue,   AdvisorValue, CannonValue,
-                                        PawnValue,  KnightValue, BishopValue,  VALUE_ZERO};
+constexpr Value PieceValue[PIECE_NB] = {
+  VALUE_ZERO, RookValue, AdvisorValue, CannonValue, PawnValue, KnightValue, BishopValue,
+  VALUE_ZERO, StoneValue, GuardValue, BladeValue, VALUE_ZERO, VALUE_ZERO, VALUE_ZERO,
+  VALUE_ZERO, VALUE_ZERO,
+  VALUE_ZERO, RookValue, AdvisorValue, CannonValue, PawnValue, KnightValue, BishopValue,
+  VALUE_ZERO, StoneValue, GuardValue, BladeValue, VALUE_ZERO, VALUE_ZERO, VALUE_ZERO,
+  VALUE_ZERO, VALUE_ZERO};
 
 using Depth = int;
 
@@ -230,12 +238,16 @@ enum Square : u8 {
     SQ_A7, SQ_B7, SQ_C7, SQ_D7, SQ_E7, SQ_F7, SQ_G7, SQ_H7, SQ_I7,
     SQ_A8, SQ_B8, SQ_C8, SQ_D8, SQ_E8, SQ_F8, SQ_G8, SQ_H8, SQ_I8,
     SQ_A9, SQ_B9, SQ_C9, SQ_D9, SQ_E9, SQ_F9, SQ_G9, SQ_H9, SQ_I9,
+    SQ_A10, SQ_B10, SQ_C10, SQ_D10, SQ_E10, SQ_F10, SQ_G10, SQ_H10, SQ_I10,
+    SQ_A11, SQ_B11, SQ_C11, SQ_D11, SQ_E11, SQ_F11, SQ_G11, SQ_H11, SQ_I11,
     SQ_NONE,
 
     SQUARE_ZERO = 0,
-    SQUARE_NB   = 90
+    SQUARE_NB   = 108
 };
 // clang-format on
+
+static_assert(std::is_unsigned_v<std::underlying_type_t<Square>>);
 
 enum Direction : i8 {
     NORTH = 9,
@@ -275,6 +287,8 @@ enum Rank : u8 {
     RANK_7,
     RANK_8,
     RANK_9,
+    RANK_10,
+    RANK_11,
     RANK_NB
 };
 
@@ -301,22 +315,22 @@ struct DirtyPiece {
 // Keep track of what threats change on the board (used by NNUE)
 struct DirtyThreat {
     DirtyThreat() { /* don't initialize data */ }
-    DirtyThreat(Piece pc, Piece threatened_pc, Square pc_sq, Square threatened_sq, bool add) {
-        data =
-          (u32(add) << 31) | (pc << 20) | (threatened_pc << 16) | (threatened_sq << 8) | (pc_sq);
-    }
+    DirtyThreat(Piece pc, Piece threatened_pc, Square pc_sq, Square threatened_sq, bool add) :
+        data((u32(add) << 31) | (u32(pc) << 19) | (u32(threatened_pc) << 14)
+             | (u32(threatened_sq) << 7) | u32(pc_sq)) {}
 
-    Piece  pc() const { return static_cast<Piece>(data >> 20 & 0xf); }
-    Piece  threatened_pc() const { return static_cast<Piece>(data >> 16 & 0xf); }
-    Square threatened_sq() const { return static_cast<Square>(data >> 8 & 0xff); }
-    Square pc_sq() const { return static_cast<Square>(data & 0xff); }
+    Piece  pc() const { return static_cast<Piece>(data >> 19 & 0x1f); }
+    Piece  threatened_pc() const { return static_cast<Piece>(data >> 14 & 0x1f); }
+    Square threatened_sq() const { return static_cast<Square>(data >> 7 & 0x7f); }
+    Square pc_sq() const { return static_cast<Square>(data & 0x7f); }
     bool   add() const { return data >> 31; }
+    u32 key() const { return data & 0x7fffffff; }
 
    private:
     u32 data;
 };
 
-using DirtyThreatList = ValueList<DirtyThreat, 64>;
+using DirtyThreatList = ValueList<DirtyThreat, 384>;
 
 struct DirtyThreats {
     DirtyThreatList list;
@@ -351,27 +365,27 @@ constexpr Square& operator-=(Square& s, Direction d) { return s = s - d; }
 constexpr Color operator~(Color c) { return Color(c ^ BLACK); }
 
 // Swap color of piece B_KNIGHT <-> W_KNIGHT
-constexpr Piece operator~(Piece pc) { return Piece(pc ^ 8); }
+constexpr Piece operator~(Piece pc) { return Piece(pc ^ 16); }
 
 constexpr Square make_square(File f, Rank r) { return Square(r * FILE_NB + f); }
 
-constexpr Piece make_piece(Color c, PieceType pt) { return Piece((c << 3) + pt); }
+constexpr Piece make_piece(Color c, PieceType pt) { return Piece((c << 4) + pt); }
 
-constexpr PieceType type_of(Piece pc) { return PieceType(pc & 7); }
+constexpr PieceType type_of(Piece pc) { return PieceType(pc & 15); }
 
 constexpr Color color_of(Piece pc) {
     assert(pc != NO_PIECE);
-    return Color(pc >> 3);
+    return Color(pc >> 4);
 }
 
-constexpr bool is_ok(Square s) { return s >= SQ_A0 && s <= SQ_I9; }
+constexpr bool is_ok(Square s) { return s <= SQ_I11; }
 
 constexpr File file_of(Square s) { return File(s % FILE_NB); }
 
 constexpr Rank rank_of(Square s) { return Rank(s / FILE_NB); }
 
 // Swap A0 <-> A9
-constexpr Square flip_rank(Square s) { return make_square(file_of(s), Rank(RANK_9 - rank_of(s))); }
+constexpr Square flip_rank(Square s) { return make_square(file_of(s), Rank(RANK_11 - rank_of(s))); }
 
 // Swap A0 <-> I0
 constexpr Square flip_file(Square s) { return make_square(File(FILE_I - file_of(s)), rank_of(s)); }

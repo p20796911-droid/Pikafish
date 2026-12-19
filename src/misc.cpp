@@ -47,7 +47,6 @@
 #endif
 
 #include "types.h"
-#include "external/zstd.h"
 
 namespace Stockfish {
 
@@ -129,20 +128,20 @@ class Logger {
 }  // namespace
 
 
-// Returns the full name of the current Pikafish version.
+// Returns the full name of the current JuyanFish version.
 //
 // For local dev compiles we try to append the commit SHA and
 // commit date from git. If that fails only the local compilation
 // date is set and "nogit" is specified:
-//      Pikafish dev-YYYYMMDD-SHA
+//      JuyanFish dev-YYYYMMDD-SHA
 //      or
-//      Pikafish dev-YYYYMMDD-nogit
+//      JuyanFish dev-YYYYMMDD-nogit
 //
 // For releases (non-dev builds) we only include the version number:
-//      Pikafish version
+//      JuyanFish version
 std::string engine_version_info() {
     std::stringstream ss;
-    ss << "Pikafish " << version << std::setfill('0');
+    ss << "JuyanFish " << version << std::setfill('0');
 
     if constexpr (version == "dev")
     {
@@ -178,7 +177,7 @@ std::string engine_version_info() {
 
 std::string engine_info(bool to_uci) {
     return engine_version_info() + (to_uci ? "\nid author " : " by ")
-         + "the Pikafish developers (see AUTHORS file)";
+         + "Huorongrong";
 }
 
 
@@ -636,38 +635,8 @@ void set_console_utf8() {
 #endif
 }
 
-std::stringstream read_compressed_nnue(const std::filesystem::path& fpath) {
-    std::stringstream ss;
-
-    std::ifstream fin(fpath, std::ios::binary);
-    if (!fin)
-        return ss;
-    std::vector<char> buffIn(ZSTD_DStreamInSize()), buffOut(ZSTD_DStreamOutSize());
-    auto              dctxDeleter = [&](auto* p) {
-        if (p)
-            ZSTD_freeDCtx(p);
-    };
-    std::unique_ptr<ZSTD_DCtx, decltype(dctxDeleter)> dctx = {ZSTD_createDCtx(), dctxDeleter};
-    if (!dctx)
-        return ss;
-
-    while (fin.read(buffIn.data(), buffIn.size()) || fin.gcount() > 0)
-    {
-        usize         read  = static_cast<usize>(fin.gcount());
-        ZSTD_inBuffer input = {buffIn.data(), read, 0};
-
-        while (input.pos < input.size)
-        {
-            ZSTD_outBuffer output = {buffOut.data(), buffOut.size(), 0};
-            usize const    ret    = ZSTD_decompressStream(dctx.get(), &output, &input);
-            if (ZSTD_isError(ret))
-                return ss;
-
-            ss.write(buffOut.data(), output.pos);
-        }
-    }
-
-    return ss;
+std::stringstream read_compressed_nnue(const std::filesystem::path&) {
+    return std::stringstream();  // XHNNUE01 weights are loaded uncompressed
 }
 
 }  // namespace Stockfish

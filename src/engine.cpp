@@ -21,18 +21,19 @@
 #include <algorithm>
 #include <cassert>
 #include <filesystem>
-#include <deque>
 #include <iostream>
 #include <memory>
 #include <sstream>
 #include <string_view>
 #include <utility>
 #include <vector>
+#include <random>
+#include "movegen.h"
 
 #include "evaluate.h"
 #include "misc.h"
-#include "nnue/network.h"
-#include "nnue/nnue_common.h"
+#include "nnue_stub.h"
+#include "nnue_stub.h"
 #include "numa.h"
 #include "perft.h"
 #include "position.h"
@@ -57,12 +58,11 @@ constexpr NumaAutoPolicy DefaultNumaPolicy = BundledL3Policy{32};
 Engine::Engine(std::optional<std::filesystem::path> path) :
     binaryDirectory(path ? CommandLine::get_binary_directory(*path) : std::filesystem::path{}),
     numaContext(NumaConfig::from_system(DefaultNumaPolicy)),
-    states(new std::deque<StateInfo>(1)),
     threads(),
     networkFile{std::nullopt, ""},
     network(numaContext, get_default_network()) {
 
-    pos.set(StartFEN, &states->back());
+    pos.set(StartFEN);
 
     options.add(  //
       "Debug Log File", Option("", [](const Option& o) {
@@ -102,6 +102,11 @@ Engine::Engine(std::optional<std::filesystem::path> path) :
     options.add(  //
       "MultiPV", Option(1, 1, MAX_MOVES));
 
+    options.add("XXH Search", Option(true, [this](const Option&) {
+        search_clear();
+        return std::nullopt;
+    }));
+
     options.add("Move Overhead", Option(10, 0, 5000));
 
     options.add("nodestime", Option(0, 0, 10000));
@@ -129,7 +134,7 @@ void Engine::go(Search::LimitsType& limits) {
     assert(limits.perft == 0);
     verify_network();
 
-    threads.start_thinking(pos, states, limits);
+    threads.start_thinking(pos, limits);
 }
 void Engine::stop() { threads.stop = true; }
 
@@ -166,9 +171,7 @@ void Engine::wait_for_search_finished() { threads.main_thread()->wait_for_search
 
 std::optional<PositionSetError> Engine::set_position(const std::string&              fen,
                                                      const std::vector<std::string>& moves) {
-    // Drop the old state and create a new one
-    states   = StateListPtr(new std::deque<StateInfo>(1));
-    auto err = pos.set(fen, &states->back());
+    auto err = pos.set(fen);
     if (err.has_value())
         return err;
 
@@ -179,8 +182,7 @@ std::optional<PositionSetError> Engine::set_position(const std::string&         
         if (m == Move::none())
             return PositionSetError("Illegal move: " + move);
 
-        states->emplace_back();
-        pos.do_move(m, states->back());
+        pos.do_move(m);
     }
 
     return std::nullopt;
@@ -266,25 +268,67 @@ std::unique_ptr<Eval::NNUE::Network> Engine::get_default_network() {
 void Engine::load_network(const std::filesystem::path& file) {
     network.modify_and_replicate(
       [this, &file](NN::Network& network_) { network_.load(binaryDirectory, file, networkFile); });
+    // Keep repetition history; only the current evaluation cache changes.
+    pos.xh_refresh();
     threads.clear();
     threads.ensure_network_replicated();
 }
 
-void Engine::save_network(const std::optional<std::filesystem::path>& file) {
-    network.modify_and_replicate(
-      [&file, this](NN::Network& network_) { network_.save(networkFile, file); });
-}
-
 // utility functions
 
+
+void Engine::ftcheck() const {
+    pos.xh_verify(true);
+    auto score=XH::evaluate(pos.xh_acc(),pos.side_to_move(),pos.xh_atk_w(),pos.xh_atk_c());
+    std::ostringstream out;
+    out<<"ftcheck "<<score;
+    if(XH::threatEnabled())for(int v=0;v<2;++v) {
+        auto ids=pos.xh_threat_ids(v);
+        out<<" |";
+        for(auto i:ids)out<<" "<<i;
+    }
+    sync_cout<<out.str()<<sync_endl;
+}
+void Engine::ftwalk(unsigned games,unsigned plies) const {
+    if(!XH::threatEnabled()) {sync_cout<<"ftwalk requires XHNNUE04"<<sync_endl;return;}
+    std::mt19937 rng(948165);
+    unsigned moves=0,checks=0,nulls=0,maxActive=0;
+    for(unsigned g=0;g<games;++g) {
+        auto p=std::make_unique<Position>();
+        if(p->set(pos.fen()))std::abort();
+        std::vector<Move> hist;
+        auto check=[&]{
+            p->xh_verify(true);++checks;
+            for(int v=0;v<2;++v)maxActive=std::max(maxActive,unsigned(p->xh_threat_ids(v).size()));
+        };
+        check();
+        for(unsigned j=0;j<plies;++j) {
+            std::vector<Move> legal;
+            for(auto m:MoveList<ALL>(*p))if(p->legal(m))legal.push_back(m);
+            if(legal.empty())break;
+            auto m=legal[rng()%legal.size()];
+            p->do_move(m);hist.push_back(m);++moves;
+            if(j%7==6)check();
+            if(j%13==12&&!p->checkers()) {
+                p->do_null_move();check();p->undo_null_move();++nulls;
+            }
+        }
+        check();
+        while(!hist.empty()) {
+            p->undo_move(hist.back());hist.pop_back();
+            if(hist.size()%5==0)check();
+        }
+        if(p->fen()!=pos.fen())std::abort();
+    }
+    sync_cout<<"ftwalk PASS moves "<<moves<<" checks "<<checks<<" nulls "<<nulls<<" max_active "<<maxActive<<sync_endl;
+}
 void Engine::trace_eval() const {
-    StateListPtr trace_states(new std::deque<StateInfo>(1));
-    Position     p;
-    p.set(pos.fen(), &trace_states->back());
+    std::unique_ptr<Position> p = std::make_unique<Position>();
+    p->set(pos.fen());
 
     verify_network();
 
-    sync_cout << "\n" << Eval::trace(p, *network) << sync_endl;
+    sync_cout << "\n" << Eval::trace(*p, *network) << sync_endl;
 }
 
 const OptionsMap& Engine::get_options() const { return options; }

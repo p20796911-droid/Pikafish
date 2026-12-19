@@ -20,104 +20,41 @@
 
 #include <algorithm>
 #include <cassert>
-#include <cmath>
-#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <memory>
 #include <sstream>
 
 #include "misc.h"
-#include "nnue/network.h"
-#include "nnue/nnue_misc.h"
+#include "nnue_stub.h"
 #include "position.h"
 #include "types.h"
 #include "uci.h"
-#include "nnue/nnue_accumulator.h"
+
 
 namespace Stockfish {
 
-static int simple_eval(const Position& pos) {
-    const Color c = pos.side_to_move();
-    return PawnValue * (pos.count<PAWN>(c) - pos.count<PAWN>(~c))
-         + AdvisorValue * (pos.count<ADVISOR>(c) - pos.count<ADVISOR>(~c))
-         + BishopValue * (pos.count<BISHOP>(c) - pos.count<BISHOP>(~c)) + pos.major_material(c)
-         - pos.major_material(~c);
-}
-
-Value scale_evaluation(Value nnue, int optimism, const Position& pos);
-
+// Raw XHNNUE01 evaluation, clamped away from the mate range. No material
+// or rule60 scaling: the network output is already in centipawns.
 Value Eval::evaluate(const Eval::NNUE::Network&     network,
                      const Position&                pos,
                      Eval::NNUE::AccumulatorStack&  accumulators,
-                     Eval::NNUE::AccumulatorCaches& caches,
-                     int                            optimism) {
+                     Eval::NNUE::AccumulatorCaches& caches) {
 
-    assert(!pos.checkers());
-    Value nnue = network.evaluate(pos, accumulators, caches);
-    return scale_evaluation(nnue, optimism, pos);
+    Value v = network.evaluate(pos, accumulators, caches);
+    return std::clamp(v, VALUE_MATED_IN_MAX_PLY + 1, VALUE_MATE_IN_MAX_PLY - 1);
 }
 
-// Applies search-dependent scaling (optimism and rule60) to the raw NNUE eval
-Value scale_evaluation(Value nnue, int optimism, const Position& pos) {
-    Value se = simple_eval(pos);
-
-    // Normalize the raw evaluations to [-1024, 1024] to measure their correlation.
-    int se_norm   = (se * 1024) / (std::abs(se) + 1024);
-    int nnue_norm = (nnue * 1024) / (std::abs(nnue) + 1024);
-    // When NNUE and material agree (positive correlation), the position is straightforward;
-    // otherwise (negative correlation) it involves complex compensation. In a representative
-    // sample, correl averages -1 or so, i.e. it is well-centered in [-2048, 2048].
-    int correl = (se_norm * nnue_norm) / 512;
-
-    // When winning, we boost easy positions, and vice versa
-    int v = nnue + (nnue + optimism) * correl / 65536;
-
-    // Scale the combined evaluation by total material
-    int material = PawnValue * pos.count<PAWN>() + AdvisorValue * pos.count<ADVISOR>()
-                 + BishopValue * pos.count<BISHOP>() + pos.major_material();
-    v += i64(material) * v / 80030;
-
-    // Damp down the evaluation linearly when shuffling
-    v -= v * pos.rule60_count() / 244;
-
-    // Guarantee that the evaluation does not hit the mate range
-    v = std::clamp(v, VALUE_MATED_IN_MAX_PLY + 1, VALUE_MATE_IN_MAX_PLY - 1);
-
-    return v;
-}
-
-// Like evaluate(), but instead of returning a value, it returns
-// a string (suitable for outputting to stdout) that contains the detailed
-// descriptions and values of each evaluation term. Useful for debugging.
-// Trace scores are from white's point of view
 std::string Eval::trace(Position& pos, const Eval::NNUE::Network& network) {
-
-    if (pos.checkers())
-        return "Final evaluation: none (in check)";
 
     auto accumulators = std::make_unique<Eval::NNUE::AccumulatorStack>();
     auto caches       = std::make_unique<Eval::NNUE::AccumulatorCaches>(network);
 
+    Value v = network.evaluate(pos, *accumulators, *caches);
     std::stringstream ss;
-    ss << std::showpoint << std::noshowpos << std::fixed << std::setprecision(2);
-    ss << '\n' << NNUE::trace(pos, network, *caches) << '\n';
-
-    ss << std::showpoint << std::showpos << std::fixed << std::setprecision(2) << std::setw(15);
-
-    Value nnue = network.evaluate(pos, *accumulators, *caches);
-    Value s_v  = scale_evaluation(nnue, VALUE_ZERO, pos);  // requires stm perspective
-
-    ss << "NNUE evaluation          " << nnue << " (side to move, internal units)\n";
-
-    nnue = pos.side_to_move() == WHITE ? nnue : -nnue;
-    s_v  = pos.side_to_move() == WHITE ? s_v : -s_v;
-
-    ss << "NNUE evaluation        " << 0.01 * UCIEngine::to_cp(nnue, pos) << " (white side)\n";
-    ss << "Final evaluation      ";
-    ss << 0.01 * UCIEngine::to_cp(s_v, pos) << " (white side)";
-    ss << " [with scaled NNUE, ...]\n";
-
+    ss << (XH::threatEnabled() ? "XHNNUE04" : XH::blockCount() ? "XHNNUE02" : "XHNNUE01") << " evaluation " << v << " cp (side to move)\n";
+    ss << "Final evaluation    " << (pos.side_to_move() == WHITE ? v : -v)
+       << " cp (white side)";
     return ss.str();
 }
 

@@ -30,108 +30,25 @@ using namespace Attacks;
 
 namespace {
 
-Bitboard legal_targets(const Position& pos, Bitboard occupied, Bitboard checkers) {
-    Color    us     = pos.side_to_move();
-    Square   ksq    = pos.king_square(us);
-    Bitboard target = ~pos.pieces(us);
-
-    // Every remaining check must be blocked or captured.
-    while (checkers)
+// Pseudo-legal targets for one piece (legality filtered by caller).
+Bitboard pseudo_targets(const Position& pos, Square from, Color us) {
+    PieceType pt = type_of(pos.piece_on(from));
+    switch (pt)
     {
-        Square s = pop_lsb(checkers);
-        target &= type_of(pos.piece_on(s)) == CANNON ? (between_bb(ksq, s) & ~occupied) | s
-                                                     : between_bb(ksq, s);
+    case PAWN :
+        return attacks_bb(PAWN, from, us);
+    case CANNON :
+        return (attacks_bb(ROOK, from, pos.pieces()) & ~pos.pieces())
+             | (attacks_bb(CANNON, from, pos.pieces()) & pos.pieces(~us));
+    case GUARD :
+        return guard_attacks(from, pos.pieces());
+    case BLADE :
+        return blade_attacks(from, pos.pieces(), us);
+    case STONE :
+        return stone_targets(from, pos.pieces(), pos.pieces(~us));
+    default :
+        return attacks_bb(pt, from, pos.pieces());
     }
-
-    // Placing a piece between an unobstructed cannon and our king creates a check.
-    Bitboard cannons = attacks_bb(ROOK, ksq, occupied) & pos.pieces(~us, CANNON);
-    while (cannons)
-    {
-        Square s = pop_lsb(cannons);
-        target &= ~(between_bb(ksq, s) ^ square_bb(s));
-    }
-
-    return target;
-}
-
-template<PieceType Pt, GenType Type>
-Move* generate_moves(const Position& pos,
-                     Move*           moveList,
-                     Bitboard        target,
-                     Color           us,
-                     Bitboard        constrained,
-                     Bitboard        safeTarget) {
-
-    static_assert(Pt != KING, "Unsupported piece type in generate_moves()");
-
-    Bitboard bb = pos.pieces(us, Pt);
-
-    while (bb)
-    {
-        Square   from       = pop_lsb(bb);
-        Bitboard b          = 0;
-        Bitboard moveTarget = constrained & from ? target : safeTarget;
-        if constexpr (Pt != CANNON)
-            b = (Pt != PAWN ? attacks_bb(Pt, from, pos.pieces()) : attacks_bb(PAWN, from, us))
-              & moveTarget;
-        else
-        {
-            // Generate cannon capture moves.
-            if (Type != QUIETS)
-                b |= attacks_bb(CANNON, from, pos.pieces()) & pos.pieces(~us);
-
-            // Generate cannon quiet moves.
-            if (Type != CAPTURES)
-                b |= attacks_bb(ROOK, from, pos.pieces()) & ~pos.pieces();
-
-            b &= moveTarget;
-        }
-
-        if (b && (constrained & from))
-        {
-            Bitboard occupied = pos.pieces() ^ from;
-            b &= legal_targets(pos, occupied, pos.checkers_to(~us, pos.king_square(us), occupied));
-        }
-
-        while (b)
-            *moveList++ = Move(from, pop_lsb(b));
-    }
-
-    return moveList;
-}
-
-template<GenType Type>
-Move* generate_all(const Position& pos, Move* moveList, Color us) {
-
-    static_assert(Type != ALL, "Unsupported type in generate_all()");
-
-    const Square ksq    = pos.king_square(us);
-    Bitboard     target = Type == EVASIONS ? ~pos.pieces(us)
-                        : Type == CAPTURES ? pos.pieces(~us)
-                                           : ~pos.pieces();  // QUIETS
-
-    Bitboard constrained = pos.blockers_for_king(us);
-    // Moving a checking cannon's screen also changes the set of legal targets.
-    Bitboard checkers = pos.checkers() & pos.pieces(~us, CANNON);
-    while (checkers)
-        constrained |= between_bb(ksq, pop_lsb(checkers)) & pos.pieces(us);
-
-    Bitboard safeTarget = target & legal_targets(pos, pos.pieces(), pos.checkers());
-
-    moveList = generate_moves<PAWN, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<BISHOP, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<ADVISOR, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<KNIGHT, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<CANNON, Type>(pos, moveList, target, us, constrained, safeTarget);
-    moveList = generate_moves<ROOK, Type>(pos, moveList, target, us, constrained, safeTarget);
-
-    Bitboard b = attacks_bb(KING, ksq) & target;
-    if (b)
-        b &= ~pos.threats_by(ALL_PIECES);
-    while (b)
-        *moveList++ = Move(ksq, pop_lsb(b));
-
-    return moveList;
 }
 
 }  // namespace
@@ -148,9 +65,42 @@ Move* generate(const Position& pos, Move* moveList) {
     static_assert(Type != ALL, "Unsupported type in generate()");
     assert((Type == EVASIONS) == bool(pos.checkers()));
 
-    Color us = pos.side_to_move();
+    const Color us     = pos.side_to_move();
+    Bitboard    target = Type == EVASIONS ? ~pos.pieces(us)
+                        : Type == CAPTURES ? pos.pieces(~us)
+                                           : ~pos.pieces();  // QUIETS
+    target &= ~pos.pieces(~us, KING);
 
-    return generate_all<Type>(pos, moveList, us);
+    Bitboard bb = pos.pieces(us);
+    while (bb)
+    {
+        Square   from = pop_lsb(bb);
+        Bitboard b    = pseudo_targets(pos, from, us) & target;
+        while (b)
+        {
+            const Square to = pop_lsb(b);
+            if (pos.legal_generated(from, to))
+                *moveList++ = Move(from, to);
+        }
+    }
+    return moveList;
+}
+
+// Count only until the caller's threshold (terminal and forced-move probes).
+int count_legal_moves(const Position& pos, int limit) {
+    assert(limit > 0);
+    const Color us = pos.side_to_move();
+    const Bitboard target = ~(pos.pieces(us) | pos.pieces(~us, KING));
+    Bitboard sources = pos.pieces(us);
+    int count = 0;
+    while (sources) {
+        const Square from = pop_lsb(sources);
+        Bitboard moves = pseudo_targets(pos, from, us) & target;
+        while (moves)
+            if (pos.legal_generated(from, pop_lsb(moves)) && ++count == limit)
+                return count;
+    }
+    return count;
 }
 
 // Explicit template instantiations

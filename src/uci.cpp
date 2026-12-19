@@ -61,12 +61,8 @@ overload(Ts...) -> overload<Ts...>;
 void UCIEngine::print_info_string(std::string_view str) {
     sync_cout_start();
     for (auto& line : split(str, "\n"))
-    {
         if (!is_whitespace(line))
-        {
             std::cout << "info string " << line << '\n';
-        }
-    }
     sync_cout_end();
 }
 
@@ -143,15 +139,16 @@ void UCIEngine::loop() {
         else if (token == "ucinewgame")
             engine.search_clear();
         else if (token == "isready")
+        {
+            engine.verify_network();
             sync_cout << "readyok" << sync_endl;
+        }
 
         // Add custom non-UCI commands, mainly for debugging purposes.
         else if (token == "flip")
         {
             if (auto err = engine.flip())
-            {
                 terminate_on_critical_error(err->what());
-            }
         }
         else if (token == "bench")
             bench(is);
@@ -159,27 +156,23 @@ void UCIEngine::loop() {
             benchmark(is);
         else if (token == "d")
             sync_cout << engine.visualize() << sync_endl;
+        else if (token == "ftcheck")
+            engine.ftcheck();
+        else if (token == "ftwalk") {
+            unsigned games=10,plies=80;is>>games>>plies;
+            engine.ftwalk(games,plies);
+        }
         else if (token == "eval")
             engine.trace_eval();
         else if (token == "compiler")
             sync_cout << compiler_info() << sync_endl;
-        else if (token == "export_net")
-        {
-            std::optional<std::filesystem::path> file;
-            std::string                          filename;
-
-            if (is >> filename)
-                file = path_from_utf8(filename);
-
-            engine.save_network(file);
-        }
         else if (token == "--help" || token == "help" || token == "--license" || token == "license")
             sync_cout
-              << "\nPikafish is a powerful xiangqi engine for playing and analyzing."
+              << "\nJuyanFish is a powerful Xiaohunghan (小匈汉棋) engine for playing and analyzing."
                  "\nIt is released as free software licensed under the GNU GPLv3 License."
-                 "\nPikafish is normally used with a graphical user interface (GUI) and implements"
+                 "\nJuyanFish is normally used with a graphical user interface (GUI) and implements"
                  "\nthe Universal Chess Interface (UCI) protocol to communicate with a GUI, an API, etc."
-                 "\nFor any further information, visit https://github.com/official-pikafish/Pikafish#readme"
+                 "\nFor any further information, visit https://github.com/p20796911-droid/juyanfish#readme"
                  "\nor read the corresponding README.md and Copying.txt files distributed along with this program.\n"
               << sync_endl;
         else if (!token.empty() && token[0] != '#')
@@ -365,9 +358,7 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
-        {
             engine.search_clear();  // search_clear may take a while
-        }
 
         if (cnt > NUM_WARMUP_POSITIONS)
             break;
@@ -435,9 +426,7 @@ void UCIEngine::benchmark(std::istream& args) {
         else if (token == "position")
             position(is);
         else if (token == "ucinewgame")
-        {
             engine.search_clear();  // search_clear may take a while
-        }
     }
 
     // Ensure positivity to avoid a 'divide by zero'
@@ -484,9 +473,14 @@ void UCIEngine::benchmark(std::istream& args) {
     init_search_update_listeners();
 }
 
-void UCIEngine::setoption(std::istringstream& is) {
+void UCIEngine::apply_idle(const std::function<void()>& mutate) {
+    engine.stop();
     engine.wait_for_search_finished();
-    engine.get_options().setoption(is);
+    mutate();
+}
+
+void UCIEngine::setoption(std::istringstream& is) {
+    apply_idle([&] { engine.get_options().setoption(is); });
 }
 
 u64 UCIEngine::perft(const Search::LimitsType& limits) {
@@ -518,15 +512,11 @@ void UCIEngine::position(std::istringstream& is) {
     std::vector<std::string> moves;
 
     while (is >> token)
-    {
         moves.push_back(token);
-    }
 
     auto err = engine.set_position(fen, moves);
     if (err.has_value())
-    {
         terminate_on_critical_error(err->what());
-    }
 }
 
 namespace {
@@ -548,8 +538,8 @@ WinRateParams win_rate_params(const Position& pos) {
     constexpr double as[] = {220.59891365, -810.35730430, 928.68185198, 79.83955423};
     constexpr double bs[] = {61.99287416, -233.72674182, 325.85508322, -68.72720854};
 
-    double a = (((as[0] * m + as[1]) * m + as[2]) * m) + as[3];
-    double b = (((bs[0] * m + bs[1]) * m + bs[2]) * m) + bs[3];
+    double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
+    double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
 
     return {a, b};
 }
@@ -585,16 +575,20 @@ int UCIEngine::to_cp(Value v, const Position& pos) {
     // (log(1/L - 1) - log(1/W - 1)) / (log(1/L - 1) + log(1/W - 1)).
     // Based on our win_rate_model, this simply yields v / a.
 
-    auto [a, b] = win_rate_params(pos);
-
-    return int(std::round(100 * int(v) / a));
+    // XHNNUE01 evaluation is already in the original engine's cp units
+    // (verified: replica internal value == orig score cp in endgames),
+    // so no JuyanFish win-rate normalization is applied to the output.
+    (void) pos;
+    return int(v);
 }
 
 std::string UCIEngine::wdl(Value v, const Position& pos) {
     std::stringstream ss;
 
-    int wdl_w = win_rate_model(v, pos);
-    int wdl_l = win_rate_model(-v, pos);
+    auto [a, b]   = win_rate_params(pos);
+    Value scaled  = Value(std::round(int(v) * a / 100.0));
+    int   wdl_w   = win_rate_model(scaled, pos);
+    int   wdl_l   = win_rate_model(-scaled, pos);
     int wdl_d = 1000 - wdl_w - wdl_l;
     ss << wdl_w << " " << wdl_d << " " << wdl_l;
 
@@ -602,7 +596,7 @@ std::string UCIEngine::wdl(Value v, const Position& pos) {
 }
 
 std::string UCIEngine::square(Square s) {
-    return std::string{char('a' + file_of(s)), char('0' + rank_of(s))};
+    return std::string(1, char('a' + file_of(s))) + std::to_string(int(rank_of(s)) + 1);
 }
 
 std::string UCIEngine::move(Move m) {

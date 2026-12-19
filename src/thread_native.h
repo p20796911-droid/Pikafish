@@ -19,7 +19,7 @@
 #ifndef THREAD_NATIVE_H_INCLUDED
 #define THREAD_NATIVE_H_INCLUDED
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(_WIN32)
     #include <thread>
 #else
     #include <pthread.h>
@@ -44,7 +44,7 @@ struct NativeThreadOptions {
     }
 };
 
-#ifdef _MSC_VER
+#if defined(_MSC_VER) || defined(_WIN32)
 
 // MSVC-compatible toolchains use std::thread because they do not provide
 // pthreads by default. On all other platforms, pthreads is required and used.
@@ -91,9 +91,7 @@ class NativeThread {
         pthread_attr_t attr_storage, *attr = &attr_storage;
         pthread_attr_init(attr);
         if (options.largeStack)
-        {
             pthread_attr_setstacksize(attr, TH_STACK_SIZE);
-        }
 
         auto start_routine = [](void* ptr) -> void* {
             auto f = reinterpret_cast<ThreadCallableBase*>(ptr);

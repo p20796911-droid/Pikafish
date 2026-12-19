@@ -32,8 +32,8 @@
 
 #include "misc.h"
 #include "history.h"
-#include "nnue/network.h"
-#include "nnue/nnue_misc.h"
+#include "nnue_stub.h"
+#include "nnue_stub.h"
 #include "numa.h"
 #include "position.h"
 #include "search.h"
@@ -96,11 +96,12 @@ class Engine {
     void                                 verify_network() const;
     std::unique_ptr<Eval::NNUE::Network> get_default_network();
     void                                 load_network(const std::filesystem::path& file);
-    void save_network(const std::optional<std::filesystem::path>& file);
 
     // utility functions
 
     void trace_eval() const;
+    void ftcheck() const;
+    void ftwalk(unsigned games,unsigned plies) const;
 
     const OptionsMap& get_options() const;
     OptionsMap&       get_options();
@@ -121,8 +122,7 @@ class Engine {
 
     NumaReplicationContext numaContext;
 
-    Position     pos;
-    StateListPtr states;
+    Position pos;
 
     OptionsMap                                        options;
     ThreadPool                                        threads;

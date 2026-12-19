@@ -19,6 +19,7 @@
 #ifndef UCI_H_INCLUDED
 #define UCI_H_INCLUDED
 
+#include <functional>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -35,7 +36,7 @@ class Score;
 enum Square : u8;
 using Value = int;
 
-constexpr auto StartFEN = "rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1";
+constexpr auto StartFEN = "g1s3s1g/rheakaehr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RHEAKAEHR/G1S3S1G w - - 0 1";
 
 class UCIEngine {
    public:
@@ -67,6 +68,7 @@ class UCIEngine {
     void benchmark(std::istream& args);
     void position(std::istringstream& is);
     void setoption(std::istringstream& is);
+    void apply_idle(const std::function<void()>& mutate);
     u64  perft(const Search::LimitsType&);
 
     static void on_update_no_moves(const Engine::InfoShort& info);

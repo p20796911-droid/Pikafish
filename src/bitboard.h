@@ -35,9 +35,18 @@ std::string pretty(Bitboard b);
 
 }  // namespace Stockfish::Bitboards
 
-constexpr Bitboard Palace = Bitboard(0x70381CULL) << 64 | Bitboard(0xE07038ULL);
+constexpr Bitboard Palace = [] {
+    Bitboard b = 0;
+    for (int r : {1, 2, 3, 8, 9, 10})
+        for (int f = 3; f <= 5; f++) b |= Bitboard(1) << (r * 9 + f);
+    return b;
+}();
 
-constexpr Bitboard FileABB = Bitboard(0x20100ULL) << 64 | Bitboard(0x8040201008040201ULL);
+constexpr Bitboard FileABB = [] {
+    Bitboard b = 0;
+    for (int r = 0; r < 12; r++) b |= Bitboard(1) << (r * 9);
+    return b;
+}();
 constexpr Bitboard FileBBB = FileABB << 1;
 constexpr Bitboard FileCBB = FileABB << 2;
 constexpr Bitboard FileDBB = FileABB << 3;
@@ -57,18 +66,20 @@ constexpr Bitboard Rank6BB = Rank0BB << (FILE_NB * 6);
 constexpr Bitboard Rank7BB = Rank0BB << (FILE_NB * 7);
 constexpr Bitboard Rank8BB = Rank0BB << (FILE_NB * 8);
 constexpr Bitboard Rank9BB = Rank0BB << (FILE_NB * 9);
+constexpr Bitboard Rank10BB = Rank0BB << (FILE_NB * 10);
+constexpr Bitboard Rank11BB = Rank0BB << (FILE_NB * 11);
 
 
 constexpr Bitboard PawnFileBB = FileABB | FileCBB | FileEBB | FileGBB | FileIBB;
-constexpr Bitboard HalfBB[2]  = {Rank0BB | Rank1BB | Rank2BB | Rank3BB | Rank4BB,
-                                 Rank5BB | Rank6BB | Rank7BB | Rank8BB | Rank9BB};
-constexpr Bitboard PawnBB[2]  = {HalfBB[BLACK] | ((Rank3BB | Rank4BB) & PawnFileBB),
-                                 HalfBB[WHITE] | ((Rank6BB | Rank5BB) & PawnFileBB)};
+constexpr Bitboard HalfBB[2]  = {Rank0BB | Rank1BB | Rank2BB | Rank3BB | Rank4BB | Rank5BB,
+                                 Rank6BB | Rank7BB | Rank8BB | Rank9BB | Rank10BB | Rank11BB};
+constexpr Bitboard PawnBB[2]  = {HalfBB[BLACK] | ((Rank4BB | Rank5BB) & PawnFileBB),
+                                 HalfBB[WHITE] | ((Rank7BB | Rank6BB) & PawnFileBB)};
 
 constexpr auto SquareBB = [] {
     std::array<Bitboard, SQUARE_NB> SquareBB{};
-    for (Square s = SQ_A0; s <= SQ_I9; ++s)
-        SquareBB[s] = (Bitboard(1ULL) << u8(s));
+    for (Square s = SQ_A0; s <= SQ_I11; ++s)
+        SquareBB[s] = (Bitboard(1) << u8(s));
     return SquareBB;
 }();
 
@@ -108,11 +119,11 @@ constexpr Bitboard file_bb(File f) { return FileABB << u8(f); }
 constexpr Bitboard file_bb(Square s) { return file_bb(file_of(s)); }
 
 
-// Moves a bitboard one or two steps as specified by the direction dir
+// Moves a bitboard one or two steps as specified by dir
 inline constexpr Bitboard shift(Bitboard b, Direction dir) {
-    return dir == NORTH         ? (b & ~Rank9BB) << u8(NORTH)
+    return dir == NORTH         ? (b & ~Rank11BB) << u8(NORTH)
          : dir == SOUTH         ? b >> u8(NORTH)
-         : dir == NORTH + NORTH ? (b & ~Rank9BB & ~Rank8BB) << u8(NORTH + NORTH)
+         : dir == NORTH + NORTH ? (b & ~Rank11BB & ~Rank10BB) << u8(NORTH + NORTH)
          : dir == SOUTH + SOUTH ? b >> u8(NORTH + NORTH)
          : dir == EAST          ? (b & ~FileIBB) << u8(EAST)
          : dir == WEST          ? (b & ~FileABB) >> u8(EAST)
@@ -144,8 +155,8 @@ constexpr int distance<Rank>(Square x, Square y) {
 
 constexpr auto SquareDistance = [] {
     std::array<std::array<u8, SQUARE_NB>, SQUARE_NB> SquareDistance{};
-    for (Square s1 = SQ_A0; s1 <= SQ_I9; ++s1)
-        for (Square s2 = SQ_A0; s2 <= SQ_I9; ++s2)
+    for (Square s1 = SQ_A0; s1 <= SQ_I11; ++s1)
+        for (Square s2 = SQ_A0; s2 <= SQ_I11; ++s2)
             SquareDistance[s1][s2] = std::max(distance<File>(s1, s2), distance<Rank>(s1, s2));
     return SquareDistance;
 }();
@@ -182,11 +193,9 @@ inline Square lsb(Bitboard b) {
         _BitScanForward64(&idx, b._Word[0]);
         return Square(idx);
     }
-    else
-    {
-        _BitScanForward64(&idx, b._Word[1]);
-        return Square(idx + 64);
-    }
+
+    _BitScanForward64(&idx, b._Word[1]);
+    return Square(idx + 64);
 
 #else  // Assumed gcc or compatible compiler
 
@@ -216,7 +225,7 @@ inline int msb(u64 b) {
 
 // Returns the bitboard of the least significant
 // square of a non-zero bitboard. It is equivalent to square_bb(lsb(bb)).
-inline Bitboard least_significant_square_bb(Bitboard b) {
+constexpr Bitboard least_significant_square_bb(Bitboard b) {
     assert(b);
     return b & -b;
 }

@@ -28,6 +28,8 @@ namespace Stockfish {
 
 class Position;
 
+int count_legal_moves(const Position& pos, int limit);
+
 enum GenType {
     CAPTURES,
     QUIETS,
