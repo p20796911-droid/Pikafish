@@ -22,7 +22,7 @@
 
 ## 权重
 
-- 当前权重为 soup 权重（teacher8 与 armL 两权重平均；vs teacher8 门控 33胜44和23负，+34.9 Elo）：
+- 当前权重为 soup 权重（teacher8 与 armL 两权重平均；vs teacher8 门控 33胜41和26负，+24.4 Elo，1秒/步100局）：
   `weights/soup_teacher8_armL.nnue`（69,919,392 字节，未压缩原版，供外部 EvalFile 加载）
 - sha256: `a6d185980f983956e6778ad7a87a62e8037707cd68dd2872c05ebd31c9f0227b`
 - 构建时以 zstd 压缩版 `src/embedded_soup.nnue.zst`（39,197,505 字节）内嵌进 exe，
@@ -49,6 +49,25 @@ make -j build ARCH=x86-64-avx2 COMP=mingw CXX="zig c++ -target x86_64-windows-gn
 
 产物 `juyanfish` / `juyanfish.exe` 已内置 soup 权重（zstd 压缩），GUI 直接加载即可；
 `isready` 会打印实际加载的权重来源。
+
+PGO 构建（本机采集 profile 后重编，实测 NPS +3.77% 配对中位数、等节点输出逐项一致）：
+
+```sh
+cd src
+make -j profile-build ARCH=x86-64-avx2
+```
+
+## 2026-12-20 引擎优化
+
+- AVX2 FullThreats 累加器行更新新路径（`src/xh_threat_rows_avx2.h`）：
+  AVX2 且非 AVX-512 构建默认开启（`XH_AVX2_THREAT_ROWS=yes`），
+  `XH_AVX2_THREAT_ROWS=no` 可关闭；等节点输出与原路径逐项一致，
+  实测 NPS +1.44%（16 对交错测量配对中位数）。
+- WDL 胜率模型换为自对弈拟合版（6,102 局 1 秒/步，验证 logloss 0.351、
+  校准误差 1.03 个百分点），`info ... wdl` 输出随之更新；不影响搜索。
+- 搜索完成计数器 `XH_TEST_NODE_COUNTS` 环境变量（仅测试用，默认关）。
+- 对照/一致性测试脚本在 `test/`（`xh_speed_ab.py`、`xh_engine_ab.py`、
+  `xh_threat_rows_test.cpp`）。
 
 ## 使用
 

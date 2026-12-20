@@ -769,6 +769,15 @@ ifeq ($(avx2),yes)
 	endif
 endif
 
+# Dense XHNNUE04 threat-accumulator row updates on AVX2 (verified
+# bit-identical output, +1.44% NPS paired median on AVX2, 2026-12-20).
+# On by default for AVX2 builds without AVX-512; disable with
+# XH_AVX2_THREAT_ROWS=no. Silently skipped on other architectures.
+XH_AVX2_THREAT_ROWS ?= yes
+ifeq ($(XH_AVX2_THREAT_ROWS):$(avx2):$(avx512),yes:yes:no)
+	CXXFLAGS += -DXH_AVX2_THREAT_ROWS
+endif
+
 ifeq ($(avxvnni),yes)
 	CXXFLAGS += -DUSE_VNNI -DUSE_AVXVNNI
 	ifeq ($(comp),$(filter $(comp),gcc clang mingw icx))

@@ -524,34 +524,40 @@ namespace {
 struct WinRateParams {
     double a;
     double b;
+    double shift;  // cp offset depending on the side to move
 };
 
+// WDL model fitted 2026-12-19 on 6,102 selfplay games at 1s/move
+// (teacher7 1,450 + teacher9 4,652, opening plies excluded, 329,521 rows;
+// val logloss 0.35144, calibration error 1.03pp; see WDL_FIT.md in
+// xxh-sp-20261218). Model "pieces_ply_quad_redshift":
+//   P(win)  = sigmoid((cp_eff - a) / b)
+//   P(loss) = sigmoid((-cp_eff - a) / b)
+//   P(draw) = remainder
+// with x = (40 - pieces) / 40, t = game_ply / 200 and
+// cp_eff = cp + shift, cp in raw engine centipawns (side-to-move view).
 WinRateParams win_rate_params(const Position& pos) {
 
-    int material = 10 * pos.count<ROOK>() + 5 * pos.count<KNIGHT>() + 5 * pos.count<CANNON>()
-                 + 3 * pos.count<BISHOP>() + 2 * pos.count<ADVISOR>() + pos.count<PAWN>();
+    int    pieces = popcount(pos.pieces());
+    double x      = std::clamp((40.0 - pieces) / 40.0, 0.0, 1.0);
+    // Fit data covers ply up to the 600-ply cap; clamp to avoid
+    // quadratic extrapolation beyond the fitted range.
+    double t = std::clamp(pos.game_ply(), 0, 600) / 200.0;
 
-    // The fitted model only uses data for material counts in [17, 110], and is anchored at count 65.
-    double m = std::clamp(material, 17, 110) / 65.0;
+    double a = 122.31939358829727 + 292.66591840081026 * x + 114.40295811996805 * x * x
+             + 123.5743600791672 * t + 38.31624236027329 * t * t;
+    double log_b = 4.206294815394097 + 1.6247998679022881 * x - 2.341528687646568 * x * x
+                 + 0.27904911997947174 * t - 0.053362747782083136 * t * t;
+    // Red (WHITE) to move gets shift 7.049 - 9.100 = -2.051, Black +7.049.
+    double shift = 7.04913573924534 + (pos.side_to_move() == WHITE ? -9.100343351709723 : 0.0);
 
-    // Return a = p_a(material) and b = p_b(material), see github.com/official-stockfish/WDL_model
-    constexpr double as[] = {220.59891365, -810.35730430, 928.68185198, 79.83955423};
-    constexpr double bs[] = {61.99287416, -233.72674182, 325.85508322, -68.72720854};
-
-    double a = ((as[0] * m + as[1]) * m + as[2]) * m + as[3];
-    double b = ((bs[0] * m + bs[1]) * m + bs[2]) * m + bs[3];
-
-    return {a, b};
+    return {a, std::exp(log_b), shift};
 }
 
-// The win rate model is 1 / (1 + exp((a - eval) / b)), where a = p_a(material) and b = p_b(material).
-// It fits the LTC fishtest statistics rather accurately.
-int win_rate_model(Value v, const Position& pos) {
+// Win rate in per mille for an effective cp (raw cp plus side shift).
+int win_rate_model(double cp_eff, const WinRateParams& p) {
 
-    auto [a, b] = win_rate_params(pos);
-
-    // Return the win rate in per mille units, rounded to the nearest integer.
-    return int(0.5 + 1000 / (1 + std::exp((a - double(v)) / b)));
+    return int(0.5 + 1000 / (1 + std::exp((p.a - cp_eff) / p.b)));
 }
 }
 
@@ -585,11 +591,15 @@ int UCIEngine::to_cp(Value v, const Position& pos) {
 std::string UCIEngine::wdl(Value v, const Position& pos) {
     std::stringstream ss;
 
-    auto [a, b]   = win_rate_params(pos);
-    Value scaled  = Value(std::round(int(v) * a / 100.0));
-    int   wdl_w   = win_rate_model(scaled, pos);
-    int   wdl_l   = win_rate_model(-scaled, pos);
-    int wdl_d = 1000 - wdl_w - wdl_l;
+    // Raw cp, no a/100 rescaling: the fitted a/b are in engine cp units.
+    // The side shift applies to cp_eff as a whole, so the loss term is
+    // sigmoid((-cp_eff - a) / b), not win_rate_model(-cp + shift).
+    // Mate scores saturate through the clamp.
+    auto   p      = win_rate_params(pos);
+    double cp_eff = std::clamp(double(int(v)), -5000.0, 5000.0) + p.shift;
+    int    wdl_w  = win_rate_model(cp_eff, p);
+    int    wdl_l  = win_rate_model(-cp_eff, p);
+    int wdl_d = std::max(0, 1000 - wdl_w - wdl_l);
     ss << wdl_w << " " << wdl_d << " " << wdl_l;
 
     return ss.str();

@@ -255,6 +255,11 @@ void Search::Worker::start_searching() {
     if (bestThread->rootMoves[0].pv.size() > 1)
         ponder = UCIEngine::move(bestThread->rootMoves[0].pv[1]);
 
+    // Optional exact counters after all workers stop, for the engine A/B test.
+    if (std::getenv("XH_TEST_NODE_COUNTS"))
+        sync_cout << "info string xh_test_nodes " << threads.nodes_searched()
+                  << " time " << main_manager()->tm.elapsed_time() << sync_endl;
+
     auto bestmove = UCIEngine::move(bestThread->rootMoves[0].pv[0]);
     main_manager()->updates.onBestmove(bestmove, ponder);
 }

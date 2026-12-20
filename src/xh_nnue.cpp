@@ -15,6 +15,9 @@
 // the loader does not depend on host endianness or alignment.
 
 #include "xh_nnue.h"
+#if defined(XH_AVX2_THREAT_ROWS)
+#include "xh_threat_rows_avx2.h"
+#endif
 #include "external/zstd.h"
 #include "xh_threat_schema.h"
 
@@ -150,9 +153,7 @@ __asm__(
     ".incbin \"embedded_soup.nnue.zst\"\n"
     ".globl xh_embedded_nnue_end\n"
     "xh_embedded_nnue_end:\n"
-#if !defined(_WIN32)
     ".text\n"
-#endif
 );
 }  // namespace
 
@@ -281,9 +282,9 @@ uint32_t threatIndex(int view,bool mirror,int a,int from,int b,int to) {
 
 void threatRows(int16_t* acc, const uint32_t* removed, unsigned nr,
                 const uint32_t* added, unsigned na, const int16_t* source) {
-    const auto* w = g_net02.threat.data();
     if (!threatEnabled())
         return;
+    const auto* w = g_net02.threat.data();
 #if defined(__GNUC__) || defined(__clang__)
     if (nr + na > 3) {
         for (unsigned j = 0; j < nr; ++j)
@@ -292,7 +293,15 @@ void threatRows(int16_t* acc, const uint32_t* removed, unsigned nr,
             __builtin_prefetch(w + size_t(added[j]) * kAccDim, 0, 1);
     }
 #endif
-    applyRows02(acc, source ? source : acc, w, removed, nr, added, na);
+    const auto* src = source ? source : acc;
+#if defined(XH_AVX2_THREAT_ROWS)
+    static_assert(kAccDim == ThreatRowsAVX2::Width);
+    // Keep one- and two-row deltas on the existing small-batch path.
+    if ((nr + na == 0 || nr + na >= 3)
+        && ThreatRowsAVX2::tryApply(acc, src, w, removed, nr, added, na))
+        return;
+#endif
+    applyRows02(acc, src, w, removed, nr, added, na);
 }
 bool loaded() { return g_net.loaded || g_net02.blocks != 0; }
 int blockCount() { return g_net02.blocks; }
