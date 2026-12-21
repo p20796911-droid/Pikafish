@@ -679,7 +679,7 @@ ifeq ($(COMP),gcc)
 		CXXFLAGS += -Wstack-usage=128000 -fno-ipa-cp-clone
 	endif
 else ifeq ($(COMP),mingw)
-	CXXFLAGS += -fno-ipa-cp-clone
+	# zig/clang mingw does not accept -fno-ipa-cp-clone
 endif
 
 # On Android Bionic's C library comes with its own pthread implementation bundled in
@@ -688,7 +688,9 @@ ifneq ($(OS),Android)
 	ifneq ($(KERNEL),Haiku)
 		ifneq ($(COMP),ndk)
 		ifneq ($(arch),wasm32)
+		ifneq ($(COMP),mingw)
 			LDFLAGS += -lpthread
+		endif
 		endif
 		endif
 	endif
@@ -944,9 +946,9 @@ ifeq ($(debug),no)
 			# has not been observed to reduce performance for gcc > 13.
 			# It is however not compatible with universal builds.
 			ifeq ($(UNIVERSAL_SLICE),true)
-				CXXFLAGS += -flto -flto-partition=one
+				CXXFLAGS += -flto
 			else ifeq ($(shell test "$(gccmajorv)" -le 13 2>/dev/null && echo true),true)
-				CXXFLAGS += -flto -flto-partition=one
+				CXXFLAGS += -flto
 			else
 				CXXFLAGS += -flto -flto-partition=balanced
 			endif
@@ -959,7 +961,7 @@ ifeq ($(debug),no)
 # To use LTO and static linking on Windows,
 # the tool chain requires gcc version 10.1 or later.
 	else ifeq ($(comp),mingw)
-		CXXFLAGS += -flto -flto-partition=one
+		CXXFLAGS += -flto
 		LDFLAGS += $(CXXFLAGS) -save-temps
 	endif
 endif
