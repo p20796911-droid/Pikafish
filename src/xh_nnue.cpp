@@ -133,12 +133,11 @@ int32_t readI32LE(const uint8_t* p) { return int32_t(readU32LE(p)); }
 
 }  // namespace
 
+// No network is embedded in the public source tree. Release builds may
+// embed a weight by defining XH_EMBED_NNUE_ZST to a zstd-compressed
+// .nnue file placed next to this source file at build time.
+#ifdef XH_EMBED_NNUE_ZST
 namespace {
-// Soup NNUE (teacher8 + armL average) embedded in the binary (2026-12-19):
-// GUI loads need no EvalFile. The weight is stored zstd-compressed
-// (embedded_soup.nnue.zst, incbin'ed at build time) and decompressed in
-// memory at load; decompressed bytes are identical to
-// weights/soup_teacher8_armL.nnue.
 extern "C" const unsigned char xh_embedded_nnue_start[];
 extern "C" const unsigned char xh_embedded_nnue_end[];
 __asm__(
@@ -150,7 +149,7 @@ __asm__(
     ".globl xh_embedded_nnue_start\n"
     ".balign 64\n"
     "xh_embedded_nnue_start:\n"
-    ".incbin \"embedded_soup.nnue.zst\"\n"
+    ".incbin \"" XH_EMBED_NNUE_ZST "\"\n"
     ".globl xh_embedded_nnue_end\n"
     "xh_embedded_nnue_end:\n"
     ".text\n"
@@ -175,6 +174,12 @@ bool loadEmbedded(std::string& err) {
     }
     return decodeBuffer(d, err);
 }
+#else
+bool loadEmbedded(std::string& err) {
+    err = "no embedded network in this build; set EvalFile to an XXH weight file";
+    return false;
+}
+#endif
 
 bool load(const std::string& path, std::string& err) {
     std::ifstream in(path, std::ios::binary);
