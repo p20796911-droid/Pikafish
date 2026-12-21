@@ -172,14 +172,19 @@ constexpr Value mated_in(int ply) { return -VALUE_MATE + ply; }
 // In the code, we make the assumption that these values
 // are such that major_material() can be used to uniquely
 // identify the material on the board.
-constexpr Value RookValue    = 1305;
-constexpr Value AdvisorValue = 219;
-constexpr Value CannonValue  = 773;
-constexpr Value PawnValue    = 144;
-constexpr Value KnightValue  = 720;
-constexpr Value BishopValue  = 187;
-constexpr Value StoneValue   = 504;
-constexpr Value GuardValue   = 170;
+// Calibrated 2026-12-20 by piece-removal regression on 10,000
+// teacher11 positions (open/mid/endgame thirds, 253,205 valid
+// samples); Blade kept at 562 (n=195, unreliable).
+// Isolated gate vs previous table: +8.7 Elo, 400 games 250ms,
+// CI95[-11.9,+29.3].
+constexpr Value RookValue    = 1294;
+constexpr Value AdvisorValue = 242;
+constexpr Value CannonValue  = 778;
+constexpr Value PawnValue    = 153;
+constexpr Value KnightValue  = 615;
+constexpr Value BishopValue  = 214;
+constexpr Value StoneValue   = 719;
+constexpr Value GuardValue   = 141;
 constexpr Value BladeValue   = 562;
 
 // clang-format off
