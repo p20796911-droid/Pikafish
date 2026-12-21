@@ -7,6 +7,9 @@ struct Head02 {
     && !defined(XH02_FORCE_SCALAR)
     // 4 consecutive inputs, with one block of four weights per output lane.
     alignas(32) std::array<int8_t, 16384> packed{};
+#if defined(__AVX2__)
+    alignas(32) std::array<int8_t, 2048> packedSecond{};
+#endif
 #endif
 };
 struct Net02 {
@@ -68,6 +71,12 @@ bool decode02(const std::vector<uint8_t>& d, std::string& err) {
         for (int g = 0; g < 128; ++g)
             for (int j = 0; j < 32; ++j)
                 std::memcpy(head.packed.data()+g*128+j*4, head.w.data()+j*512+g*4, 4);
+#if defined(__AVX2__)
+        for (int g = 0; g < 16; ++g)
+            for (int j = 0; j < 32; ++j)
+                std::memcpy(head.packedSecond.data() + g*128 + j*4,
+                            head.w.data() + 16384 + j*64 + g*4, 4);
+#endif
 #endif
     }
     g_net02 = std::move(tmp);
@@ -98,14 +107,40 @@ void addRow02(int16_t* a, const int8_t* w, int sign) {
 
 // Apply a batch of signed int8 rows, loading and storing each accumulator
 // lane once. src may alias dst for an in-place threat update.
+template<int FixedRemoved = -1, int FixedAdded = -1>
 void applyRows02(int16_t* dst, const int16_t* src, const int8_t* weights,
-                 const uint32_t* removed, unsigned nr, const uint32_t* added, unsigned na) {
+                 const uint32_t* removed, unsigned removedCount,
+                 const uint32_t* added, unsigned addedCount) {
+    const unsigned nr = FixedRemoved >= 0 ? unsigned(FixedRemoved) : removedCount;
+    const unsigned na = FixedAdded >= 0 ? unsigned(FixedAdded) : addedCount;
     if (!(nr || na)) {
         if (dst != src)
             std::copy_n(src, kAccDim, dst);
         return;
     }
-#if defined(__AVX2__) && !defined(XH02_FORCE_SCALAR)
+#if defined(__AVX512BW__) && !defined(XH02_FORCE_SCALAR)
+    constexpr int Lanes = 32;
+    constexpr int Vectors = 8;
+    for (int i = 0; i < kAccDim; i += Lanes * Vectors) {
+        __m512i sums[Vectors];
+        for (int k = 0; k < Vectors; ++k)
+            sums[k] = _mm512_loadu_si512(src + i + Lanes*k);
+        for (unsigned j = 0; j < nr; ++j) {
+            const auto* row = weights + size_t(removed[j]) * kAccDim + i;
+            for (int k = 0; k < Vectors; ++k)
+                sums[k] = _mm512_sub_epi16(sums[k], _mm512_cvtepi8_epi16(
+                  _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + Lanes*k))));
+        }
+        for (unsigned j = 0; j < na; ++j) {
+            const auto* row = weights + size_t(added[j]) * kAccDim + i;
+            for (int k = 0; k < Vectors; ++k)
+                sums[k] = _mm512_add_epi16(sums[k], _mm512_cvtepi8_epi16(
+                  _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + Lanes*k))));
+        }
+        for (int k = 0; k < Vectors; ++k)
+            _mm512_storeu_si512(dst + i + Lanes*k, sums[k]);
+    }
+#elif defined(__AVX2__) && !defined(XH02_FORCE_SCALAR)
     for (int i = 0; i < kAccDim; i += 64) {
         __m256i a[4];
         for (int k = 0; k < 4; ++k)
@@ -189,28 +224,84 @@ int dot02(const uint8_t* a, const int8_t* w, int n) {
 #endif
 }
 
-void first02(const Head02& h, const uint8_t input[512], int out[32]) {
 #if defined(__AVX2__) && !defined(XH02_FORCE_SCALAR)
-    auto a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h.bias.data()));
-    auto a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h.bias.data()+8));
-    auto a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h.bias.data()+16));
-    auto a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(h.bias.data()+24));
-    const auto ones = _mm256_set1_epi16(1);
-    for (int i = 0; i < 128; ++i) {
+template<int Groups, bool Sparse>
+void affine02(const int32_t* bias, const int8_t* weights, const uint8_t* input, int* out) {
+#if defined(__AVX512VNNI__)
+    auto a0 = _mm512_loadu_si512(bias);
+    auto a1 = _mm512_loadu_si512(bias + 16);
+    for (int i = 0; i < Groups; ++i) {
+        int32_t x;
+        std::memcpy(&x, input + i*4, 4);
+        if constexpr (Sparse)
+            if (!x) continue;
+        const auto v = _mm512_set1_epi32(x);
+        const auto* w = weights + i*128;
+        a0 = _mm512_dpbusd_epi32(a0, v, _mm512_loadu_si512(w));
+        a1 = _mm512_dpbusd_epi32(a1, v, _mm512_loadu_si512(w + 64));
+    }
+    _mm512_storeu_si512(out, a0);
+    _mm512_storeu_si512(out + 16, a1);
+#else
+    auto a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias));
+    auto a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias+8));
+    auto a2 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias+16));
+    auto a3 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bias+24));
+    const auto dot = [](__m256i sum, __m256i x, __m256i w) {
+#if defined(__AVXVNNI__)
+        return _mm256_dpbusd_avx_epi32(sum, x, w);
+#else
+        const auto ones = _mm256_set1_epi16(1);
+        return _mm256_add_epi32(sum, _mm256_madd_epi16(_mm256_maddubs_epi16(x, w), ones));
+#endif
+    };
+    for (int i = 0; i < Groups; ++i) {
         int32_t x;
         std::memcpy(&x,input+i*4,4);
-        if (!x) continue;
+        if constexpr (Sparse)
+            if (!x) continue;
         const auto v = _mm256_set1_epi32(x);
-        const auto* w = reinterpret_cast<const __m256i*>(h.packed.data()+i*128);
-        a0 = _mm256_add_epi32(a0,_mm256_madd_epi16(_mm256_maddubs_epi16(v,_mm256_load_si256(w+0)),ones));
-        a1 = _mm256_add_epi32(a1,_mm256_madd_epi16(_mm256_maddubs_epi16(v,_mm256_load_si256(w+1)),ones));
-        a2 = _mm256_add_epi32(a2,_mm256_madd_epi16(_mm256_maddubs_epi16(v,_mm256_load_si256(w+2)),ones));
-        a3 = _mm256_add_epi32(a3,_mm256_madd_epi16(_mm256_maddubs_epi16(v,_mm256_load_si256(w+3)),ones));
+        const auto* w = reinterpret_cast<const __m256i*>(weights + i*128);
+        a0 = dot(a0, v, _mm256_load_si256(w + 0));
+        a1 = dot(a1, v, _mm256_load_si256(w + 1));
+        a2 = dot(a2, v, _mm256_load_si256(w + 2));
+        a3 = dot(a3, v, _mm256_load_si256(w + 3));
     }
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out),a0);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out+8),a1);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out+16),a2);
     _mm256_storeu_si256(reinterpret_cast<__m256i*>(out+24),a3);
+#endif
+}
+
+// Clamp before squaring: at 128 << Shift both activation outputs already
+// saturate. The clamped square fits in signed 32 bits for Shift = 6 or 7.
+template<int Shift>
+void activates02(const int* input, uint8_t* output) {
+    const auto zero = _mm256_setzero_si256();
+    const auto limit = _mm256_set1_epi32(128 << Shift);
+    const auto pack = [](__m256i a, __m256i b, __m256i c, __m256i d) {
+        const auto words = _mm256_packs_epi16(_mm256_packs_epi32(a, b),
+                                              _mm256_packs_epi32(c, d));
+        return _mm256_permutevar8x32_epi32(words, _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7));
+    };
+    __m256i quadratic[4], linear[4];
+    for (int i = 0; i < 4; ++i) {
+        const auto x = _mm256_min_epi32(limit, _mm256_max_epi32(zero,
+          _mm256_loadu_si256(reinterpret_cast<const __m256i*>(input + 8*i))));
+        quadratic[i] = _mm256_srli_epi32(_mm256_mullo_epi32(x, x), 2*Shift + 7);
+        linear[i] = _mm256_srli_epi32(x, Shift);
+    }
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(output),
+                        pack(quadratic[0], quadratic[1], quadratic[2], quadratic[3]));
+    _mm256_storeu_si256(reinterpret_cast<__m256i*>(output + 32),
+                        pack(linear[0], linear[1], linear[2], linear[3]));
+}
+#endif
+
+void first02(const Head02& h, const uint8_t input[512], int out[32]) {
+#if defined(__AVX2__) && !defined(XH02_FORCE_SCALAR)
+    affine02<128, true>(h.bias.data(), h.packed.data(), input, out);
 #elif defined(__ARM_NEON) && defined(__ARM_FEATURE_DOTPROD) && !defined(XH02_FORCE_SCALAR)
     int32x4_t sum[8];
     for (int k = 0; k < 8; ++k)
@@ -290,15 +381,22 @@ int eval02(const Accumulator& acc, int me, int bucket) {
         transform02<true>(acc, me, input);
     else
         transform02<false>(acc, me, input);
+    first02(h,input,fc0);
+#if defined(__AVX2__) && !defined(XH02_FORCE_SCALAR)
+    int fc1[32];
+    activates02<7>(fc0, cat);
+    affine02<16, false>(h.bias.data() + 32, h.packedSecond.data(), cat, fc1);
+    activates02<6>(fc1, cat + 64);
+#else
     const auto pair = [&](int v, int shift, int off, int j) {
         const int64_t pos = std::max(0,v);
         cat[off+j] = uint8_t(std::min<int64_t>(127,(pos*pos) >> (2*shift+7)));
         cat[off+32+j] = uint8_t(std::min<int64_t>(127,pos >> shift));
     };
-    first02(h,input,fc0);
     for (int j = 0; j < 32; ++j) pair(fc0[j],7,0,j);
     for (int j = 0; j < 32; ++j)
         pair(h.bias[32+j] + dot02(cat,h.w.data()+16384+j*64,64),6,64,j);
+#endif
     const int64_t out = int64_t(h.bias[64]) + dot02(cat,h.w.data()+18432,128) + fc0[30] - fc0[31];
     return int(std::clamp<int64_t>(out * 600 / 16384,-kScoreClamp,kScoreClamp));
 }

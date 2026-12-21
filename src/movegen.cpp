@@ -31,6 +31,7 @@ using namespace Attacks;
 namespace {
 
 // Pseudo-legal targets for one piece (legality filtered by caller).
+template<GenType Type>
 Bitboard pseudo_targets(const Position& pos, Square from, Color us) {
     PieceType pt = type_of(pos.piece_on(from));
     switch (pt)
@@ -38,6 +39,11 @@ Bitboard pseudo_targets(const Position& pos, Square from, Color us) {
     case PAWN :
         return attacks_bb(PAWN, from, us);
     case CANNON :
+        // generate() applies the target mask for this generation stage.
+        if constexpr (Type == CAPTURES)
+            return attacks_bb(CANNON, from, pos.pieces());
+        if constexpr (Type == QUIETS)
+            return attacks_bb(ROOK, from, pos.pieces());
         return (attacks_bb(ROOK, from, pos.pieces()) & ~pos.pieces())
              | (attacks_bb(CANNON, from, pos.pieces()) & pos.pieces(~us));
     case GUARD :
@@ -75,7 +81,7 @@ Move* generate(const Position& pos, Move* moveList) {
     while (bb)
     {
         Square   from = pop_lsb(bb);
-        Bitboard b    = pseudo_targets(pos, from, us) & target;
+        Bitboard b    = pseudo_targets<Type>(pos, from, us) & target;
         while (b)
         {
             const Square to = pop_lsb(b);
@@ -95,7 +101,7 @@ int count_legal_moves(const Position& pos, int limit) {
     int count = 0;
     while (sources) {
         const Square from = pop_lsb(sources);
-        Bitboard moves = pseudo_targets(pos, from, us) & target;
+        Bitboard moves = pseudo_targets<ALL>(pos, from, us) & target;
         while (moves)
             if (pos.legal_generated(from, pop_lsb(moves)) && ++count == limit)
                 return count;

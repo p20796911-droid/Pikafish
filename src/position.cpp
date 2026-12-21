@@ -386,23 +386,49 @@ void ensure_threat_delta(StateInfo& next, const StateInfo& prev) {
     const auto& dep = XHThreat::dependencies();
     const auto& before = prev.piecePlacement;
     const auto& after = next.piecePlacement;
-    const Bitboard replaced = before[to] ? square_bb(to) : Bitboard(0);
+    const Bitboard fromBit = square_bb(from);
+    const Bitboard toBit = square_bb(to);
+    const Bitboard moved = fromBit | toBit;
+    const Bitboard replaced = before[to] ? toBit : Bitboard(0);
     Bitboard sources = (dep.any[from] | dep.any[to]) & (prev.ftOccupied | next.ftOccupied);
     auto& dirty = next.ftDirty.list;
     dirty.clear();
     while (sources) {
         const Square src = pop_lsb(sources);
         const Piece oldPiece = before[src], newPiece = after[src];
-        if (src != from && src != to
-            && !((dep.byPiece[oldPiece][from] | dep.byPiece[oldPiece][to]) & src))
-            continue;
-        const Bitboard oldTargets =
-          oldPiece ? XHThreat::targets(oldPiece, src, prev.ftOccupied) : Bitboard(0);
-        const Bitboard newTargets =
-          newPiece ? XHThreat::targets(newPiece, src, next.ftOccupied) : Bitboard(0);
-        const Bitboard shared = oldPiece == newPiece ? oldTargets & newTargets & ~replaced
-                                                    : Bitboard(0);
-        Bitboard removed = oldTargets ^ shared, added = newTargets ^ shared;
+        Bitboard removed, added;
+
+        if (!(moved & src)) {
+            const auto& dependencies = dep.byPiece[oldPiece];
+            const bool fromAffects = bool(dependencies[from] & src);
+            const bool toAffects = bool(dependencies[to] & src);
+            if (!fromAffects && !toAffects)
+                continue;
+
+            const auto type = type_of(oldPiece);
+            if (type == PAWN || type == KING || type == ADVISOR) {
+                // These attacks are independent of occupancy. Only the
+                // moved endpoints can change their feature identities.
+                const Bitboard endpoints = XHThreat::potential(oldPiece, src) & moved;
+                removed = endpoints & prev.ftOccupied;
+                added = endpoints & next.ftOccupied;
+            } else {
+                const Bitboard oldTargets = XHThreat::targets(oldPiece, src, prev.ftOccupied);
+                // On a capture, to remains occupied. If from has no
+                // effect, only the identity of the victim on to changes.
+                if (replaced && !fromAffects)
+                    removed = added = oldTargets & replaced;
+                else {
+                    const Bitboard newTargets = XHThreat::targets(newPiece, src, next.ftOccupied);
+                    const Bitboard shared = oldTargets & newTargets & ~replaced;
+                    removed = oldTargets ^ shared;
+                    added = newTargets ^ shared;
+                }
+            }
+        } else {
+            removed = oldPiece ? XHThreat::targets(oldPiece, src, prev.ftOccupied) : Bitboard(0);
+            added = newPiece ? XHThreat::targets(newPiece, src, next.ftOccupied) : Bitboard(0);
+        }
         while (removed) {
             const Square target = pop_lsb(removed);
             dirty.push_back(DirtyThreat(oldPiece, before[target], src, target, false));
@@ -862,8 +888,13 @@ bool Position::gives_check(Move m) const {
     {
     case PAWN :
         return bool(attacks_bb(PAWN, to, sideToMove) & ksq);
-    case CANNON :
-        return bool(attacks_bb(CANNON, to, occupied) & ksq);
+    case ROOK :
+    case CANNON : {
+        if (!(attacks_bb(ROOK, to) & ksq))
+            return false;
+        const Bitboard blockers = between_bb(to, ksq) & (occupied ^ ksq);
+        return pt == ROOK ? !blockers : (blockers && !more_than_one(blockers));
+    }
     case GUARD :
         return bool(guard_attacks(to, occupied) & ksq);
     case BLADE :

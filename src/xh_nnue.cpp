@@ -357,7 +357,12 @@ void updateView(Accumulator& dst, const Accumulator& src, int view, int kingSqua
     const int idx = feature(view, added.color, added.type, added.square, kingSquare);
     const uint32_t add = idx;
     const auto* weights = g_net02.psq.data() + size_t(dst.plane[view]) * 6750 * kAccDim;
-    applyRows02(dst.acc[view], src.acc[view], weights, sub, nr, &add, idx >= 0);
+    if (idx >= 0 && nr == 1)
+        applyRows02<1, 1>(dst.acc[view], src.acc[view], weights, sub, nr, &add, 1);
+    else if (idx >= 0 && nr == 2)
+        applyRows02<2, 1>(dst.acc[view], src.acc[view], weights, sub, nr, &add, 1);
+    else
+        applyRows02(dst.acc[view], src.acc[view], weights, sub, nr, &add, idx >= 0);
 }
 
 int feature(int view, int pieceColor, int type, int square, int kingSquare) {
